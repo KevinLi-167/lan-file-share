@@ -48,16 +48,19 @@ if (!jsdomModule) {
 }
 const { JSDOM } = jsdomModule;
 
-// 故意混入边界数据：HTML 注入、失效文件、超长中文名、空预览文本
+// 故意混入边界数据：HTML 注入、失效文件、超长中文名、空预览文本、链接、置顶
 const FIXTURE = {
   hostname: 'TEST-PC',
+  refreshSeconds: 20,
   items: [
+    { id: 'l1', kind: 'link', name: '项目主页', url: 'https://example.com/repo?a=1&b=2', size: 0, source: 'admin', exists: true, pin: 1, createdAt: 1791500006 },
     { id: 'f1', kind: 'file', name: '正常文件.pdf', size: 1536, source: 'admin', exists: true, createdAt: 1791500000 },
     { id: 'f2', kind: 'file', name: '已被删除的文件.txt', size: 12, source: 'admin', exists: false, createdAt: 1791500001 },
     { id: 'f3', kind: 'file', name: '<img src=x onerror=alert(1)>.txt', size: 100, source: 'client', exists: true, createdAt: 1791500002 },
     { id: 'f4', kind: 'file', name: '一个非常长的中文文件名用来测试在窄屏幕上的换行表现.doc', size: 4 * 1024 * 1024 * 1024, source: 'client', exists: true, createdAt: 1791500003 },
     { id: 't1', kind: 'text', name: '这是一条文本预览', size: 33, source: 'client', text: '这是一条文本预览，用来验证字符数统计', exists: true, createdAt: 1791500004 },
     { id: 't2', kind: 'text', name: '带"引号"和\'单引号\'的文本', size: 20, source: 'admin', text: '带"引号"和\'单引号\'的文本', exists: true, createdAt: 1791500005 },
+    { id: 't3', kind: 'text', name: 'https://example.com/a', size: 21, source: 'client', text: 'https://example.com/a', exists: true, createdAt: 1791500007 },
   ],
 };
 
@@ -186,6 +189,22 @@ if (rendered.indexOf('字</td>') < 0) {
   failures.push('文本条目的大小列没有显示字数');
 }
 
+// 链接条目：必须渲染成真实可点的 href，且 URL 里的 & 要被转义成实体
+if (rendered.indexOf('href="https://example.com/repo?a=1&amp;b=2"') < 0) {
+  failures.push('链接条目缺少可点击的地址（或 URL 没有被正确转义）');
+}
+if (rendered.indexOf('href="https://example.com/repo?a=1&b=2"') >= 0) {
+  failures.push('链接 URL 里的 & 没有转义成 &amp;');
+}
+// 文本内容本身就是网址时，也要给一个「打开」
+if ((rendered.match(/>打开</g) || []).length < 2) {
+  failures.push('链接条目或纯网址文本缺少「打开」按钮');
+}
+// 置顶条目要有置顶标记
+if (rendered.indexOf('tag pin') < 0 || rendered.indexOf('置顶') < 0) {
+  failures.push('置顶条目没有显示置顶标记');
+}
+
 // 主机名要显示出来
 const hostNode = document.getElementById('hostName');
 if (!hostNode || hostNode.innerHTML.indexOf(payload.hostname) < 0) {
@@ -247,6 +266,8 @@ const adminDom = new JSDOM(adminHtml, {
             dataFile: 'C:\\apps\\data\\items.json',
             exeDir: 'C:\\apps',
             maxUploadGB: 4,
+            refreshSeconds: 20,
+            maxPinned: 10,
             urls: ['http://192.168.1.23:5421/client.html'],
             items: payload.items.map((item) => Object.assign({ path: 'C:\\apps\\file.txt' }, item)),
           });
@@ -285,6 +306,16 @@ if (adminRendered && adminRendered.indexOf('已失效') < 0) {
 }
 if (adminRendered && adminRendered.indexOf('ADMIN.remove(') < 0) {
   adminFailures.push('管理页缺少移除按钮');
+}
+if (adminRendered && adminRendered.indexOf('ADMIN.pin(') < 0) {
+  adminFailures.push('管理页缺少置顶按钮');
+}
+if (adminRendered && adminRendered.indexOf('置顶 1') < 0) {
+  adminFailures.push('管理页没有显示置顶序号');
+}
+const refreshNode = adminDocument.getElementById('refreshInput');
+if (!refreshNode || refreshNode.value !== '20') {
+  adminFailures.push(`刷新间隔没有回填，期望 20，实际 ${refreshNode ? refreshNode.value : '(元素缺失)'}`);
 }
 
 const bigUrlNode = adminDocument.getElementById('bigUrl');

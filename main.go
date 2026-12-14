@@ -20,7 +20,7 @@ import (
 // version 是编译期可覆盖的版本号。必须是变量（不能是 const），这样 build.cmd 与
 // GitHub Actions 才能用 -ldflags "-X main.version=x.y.z" 把版本号写进二进制。
 // 不带 ldflags 直接 go build 时使用下面的默认值。
-var version = "1.0.2"
+var version = "1.1.0"
 
 //go:embed web/client.html
 var clientPage string
@@ -48,6 +48,7 @@ var virtualAdapterHints = []string{
 
 type App struct {
 	store     *Store
+	settings  *Settings
 	token     string
 	hostname  string
 	exeDir    string
@@ -91,6 +92,11 @@ func main() {
 	app.store = NewStore(app.dataFile)
 	if err := app.store.Load(); err != nil {
 		log.Printf("加载共享列表失败: %v", err)
+	}
+
+	app.settings = NewSettings(filepath.Join(filepath.Dir(app.dataFile), "config.json"))
+	if err := app.settings.Load(); err != nil {
+		log.Printf("加载设置失败: %v", err)
 	}
 
 	listener, actualPort, err := listenFree(*port)
@@ -154,6 +160,9 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/admin/pick", a.adminOnly(a.handleAdminPick))
 	mux.HandleFunc("/api/admin/files", a.adminOnly(a.handleAdminFiles))
 	mux.HandleFunc("/api/admin/text", a.adminOnly(a.handleAdminPublishText))
+	mux.HandleFunc("/api/admin/link", a.adminOnly(a.handleAdminPublishLink))
+	mux.HandleFunc("/api/admin/pin", a.adminOnly(a.handleAdminPin))
+	mux.HandleFunc("/api/admin/config", a.adminOnly(a.handleAdminConfig))
 	mux.HandleFunc("/api/admin/remove", a.adminOnly(a.handleAdminRemove))
 	mux.HandleFunc("/api/admin/reveal", a.adminOnly(a.handleAdminReveal))
 	mux.HandleFunc("/api/admin/open-upload-dir", a.adminOnly(a.handleOpenUploadDir))

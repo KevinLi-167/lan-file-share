@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -33,6 +34,9 @@ func (a *App) handleItems(w http.ResponseWriter, r *http.Request) {
 		"hostname": a.hostname,
 		"items":    out,
 		"serverAt": nowUnix(),
+		// 前台按这个间隔轮询，而不是写死在页面里：
+		// 同一份 exe 可以在不同场合用不同节奏（临时传文件时调小，长期挂着时调大）。
+		"refreshSeconds": a.settings.Get().RefreshSeconds,
 	})
 }
 
@@ -239,19 +243,24 @@ type adminInfoResponse struct {
 	MaxUploadGB int64       `json:"maxUploadGB"`
 	URLs        []string    `json:"urls"`
 	Items       []adminItem `json:"items"`
+	// RefreshSeconds 是前台当前的自动刷新间隔，管理页拿它填进输入框。
+	RefreshSeconds int `json:"refreshSeconds"`
+	MaxPinned      int `json:"maxPinned"`
 }
 
 func (a *App) handleAdminInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, adminInfoResponse{
-		Hostname:    a.hostname,
-		Version:     version,
-		Port:        a.port,
-		UploadDir:   a.uploadDir,
-		DataFile:    a.dataFile,
-		ExeDir:      a.exeDir,
-		MaxUploadGB: a.maxUpload >> 30,
-		URLs:        lanURLs(a.port),
-		Items:       a.adminItems(),
+		Hostname:       a.hostname,
+		Version:        version,
+		Port:           a.port,
+		UploadDir:      a.uploadDir,
+		DataFile:       a.dataFile,
+		ExeDir:         a.exeDir,
+		MaxUploadGB:    a.maxUpload >> 30,
+		URLs:           lanURLs(a.port),
+		Items:          a.adminItems(),
+		RefreshSeconds: a.settings.Get().RefreshSeconds,
+		MaxPinned:      maxPinned,
 	})
 }
 
@@ -327,6 +336,84 @@ func (a *App) handleAdminPublishText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": a.adminItems()})
+}
+
+func (a *App) handleAdminPublishLink(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeText(w, http.StatusMethodNotAllowed, "只支持 POST")
+		return
+	}
+
+	var payload struct {
+		Title string `json:"title"`
+		URL   string `json:"url"`
+	}
+	if err := readJSONBody(r, &payload); err != nil {
+		writeText(w, http.StatusBadRequest, "请求格式不正确: "+err.Error())
+		return
+	}
+
+	item, err := linkItem(payload.Title, payload.URL)
+	if err != nil {
+		writeText(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	item.Source = "admin"
+	if _, err := a.store.Add(item); err != nil {
+		writeText(w, http.StatusInternalServerError, "保存链接失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": a.adminItems()})
+}
+
+// handleAdminPin 只做置顶状态的增减，不涉及排序算法：
+// 上移/下移由前台两个按钮触发，服务端只负责交换相邻两条的序号。
+func (a *App) handleAdminPin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeText(w, http.StatusMethodNotAllowed, "只支持 POST")
+		return
+	}
+
+	var payload struct {
+		ID string `json:"id"`
+		Op string `json:"op"`
+	}
+	if err := readJSONBody(r, &payload); err != nil {
+		writeText(w, http.StatusBadRequest, "请求格式不正确: "+err.Error())
+		return
+	}
+
+	if err := a.store.Pin(payload.ID, payload.Op); err != nil {
+		if errors.Is(err, errItemNotFound) {
+			writeText(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeText(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": a.adminItems()})
+}
+
+func (a *App) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeText(w, http.StatusMethodNotAllowed, "只支持 POST")
+		return
+	}
+
+	var payload struct {
+		RefreshSeconds int `json:"refreshSeconds"`
+	}
+	if err := readJSONBody(r, &payload); err != nil {
+		writeText(w, http.StatusBadRequest, "请求格式不正确: "+err.Error())
+		return
+	}
+
+	cfg, err := a.settings.SetRefreshSeconds(payload.RefreshSeconds)
+	if err != nil {
+		writeText(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"refreshSeconds": cfg.RefreshSeconds})
 }
 
 func (a *App) handleAdminRemove(w http.ResponseWriter, r *http.Request) {

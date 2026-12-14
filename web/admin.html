@@ -103,8 +103,11 @@ table.list th, table.list td {
 }
 table.list th { font-size: 12px; font-weight: normal; color: #909399; border-bottom: 1px solid #dcdfe6; }
 table.list tr.gone td { color: #b8bfc9; }
-table.list td.ops { white-space: nowrap; width: 150px; text-align: right; }
-table.list td.ops .btn { margin-left: 4px; }
+/* 操作按钮变多了（置顶/上移/下移/取消），这里不再强制单行，允许折成两行 */
+table.list td.ops { width: 300px; text-align: right; }
+table.list td.ops .btn { margin-left: 4px; margin-bottom: 3px; }
+/* 操作列按钮比别处更紧凑：一行要塞下「↑ ↓ 取消置顶 复制 打开 移除」 */
+table.list td.ops .btn.small { padding: 4px 8px; font-size: 12px; }
 .empty { text-align: center; color: #a8b0ba; padding: 24px 0; }
 
 .tag {
@@ -118,6 +121,8 @@ table.list td.ops .btn { margin-left: 4px; }
 }
 .tag.file { border-color: #b3d8ff; background: #ecf5ff; color: #2b6cb0; }
 .tag.text { border-color: #b3e19d; background: #f0f9eb; color: #529b2e; }
+.tag.link { border-color: #d3c4f5; background: #f4f0ff; color: #6b46c1; }
+.tag.pin { border-color: #f0b27a; background: #fdf1e5; color: #a8621a; font-weight: bold; }
 .tag.gone { border-color: #fbc4c4; background: #fef0f0; color: #c45656; }
 .tag.client { border-color: #ffd596; background: #fdf6ec; color: #b88230; }
 
@@ -162,6 +167,25 @@ textarea {
   border-radius: 4px;
 }
 .paths-input { width: 100%; min-height: 60px; font-family: Consolas, "Courier New", monospace; font-size: 12px; }
+
+/* 单行输入：链接标题、网址、刷新间隔 */
+.field {
+  width: 100%;
+  font-size: 14px;
+  font-family: inherit;
+  padding: 8px 10px;
+  border: 1px solid #dcdfe6;
+  border-radius: 4px;
+  margin-bottom: 8px;
+}
+.num {
+  width: 78px;
+  font-size: 14px;
+  font-family: inherit;
+  padding: 7px 9px;
+  border: 1px solid #dcdfe6;
+  border-radius: 4px;
+}
 
 #toast {
   position: fixed;
@@ -227,6 +251,26 @@ textarea {
   </div>
 
   <div class="card">
+    <h2>共享一个链接</h2>
+    <div class="sub" style="margin-bottom:8px">发到平板上会显示成一条可直接点击打开的链接，只支持 http / https。</div>
+    <input type="text" class="field" id="linkTitle" placeholder="标题（可以留空，默认用网址）">
+    <input type="text" class="field" id="linkUrl" placeholder="https://example.com">
+    <div style="margin-top:2px">
+      <button type="button" class="btn green" id="btnPublishLink">发布链接</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>前台刷新间隔</h2>
+    <div class="sub" style="margin-bottom:10px">平板上的共享列表会自动刷新。间隔短更及时、更费电；间隔长更省流量，但新内容出现得慢。</div>
+    <div>
+      每 <input type="number" class="num" id="refreshInput" min="5" max="300" step="1" value="20"> 秒刷新一次
+      <button type="button" class="btn green" id="btnSaveRefresh">保存</button>
+      <span class="sub" id="refreshHint" style="margin-left:8px"></span>
+    </div>
+  </div>
+
+  <div class="card">
     <h2>共享列表 <span class="sub" id="countLine"></span></h2>
     <div style="margin-bottom:10px">
       <button type="button" class="btn ghost" id="btnReload"><span class="spin" id="spinReload"></span><span id="labelReload">刷新列表</span></button>
@@ -246,7 +290,7 @@ textarea {
 <script>
 (function () {
   var TOKEN = '__FS_TOKEN__';
-  var state = { urls: [], items: [] };
+  var state = { urls: [], items: [], refreshSeconds: 20, maxPinned: 10 };
   var toastTimer = null;
   var reloadTimer = null;
 
@@ -350,6 +394,16 @@ textarea {
       '程序目录：' + escapeHtml(info.exeDir) + '<br>' +
       '上传保存：' + escapeHtml(info.uploadDir) + '<br>' +
       '共享列表：' + escapeHtml(info.dataFile);
+
+    // 刷新间隔：只在用户没有正在编辑输入框时才回写，免得每 5 秒把手输的数字冲掉
+    if (info.refreshSeconds) {
+      state.refreshSeconds = info.refreshSeconds;
+      var input = $('refreshInput');
+      var editing = document.activeElement === input;
+      if (!editing) { input.value = info.refreshSeconds; }
+      $('refreshHint').innerHTML = '当前：每 ' + escapeHtml(info.refreshSeconds) + ' 秒刷新一次';
+    }
+    if (info.maxPinned) { state.maxPinned = info.maxPinned; }
   }
 
   // 设备名归类，只用于选颜色，判断不出来时用中性色
@@ -393,7 +447,13 @@ textarea {
 
   function renderItems(items) {
     state.items = items || [];
-    $('countLine').innerHTML = '共 ' + state.items.length + ' 条';
+
+    var pinned = 0;
+    for (var p = 0; p < state.items.length; p++) {
+      if (state.items[p].pin > 0) { pinned++; }
+    }
+    $('countLine').innerHTML = '共 ' + state.items.length + ' 条' +
+      (pinned > 0 ? '，置顶 ' + pinned + ' / ' + state.maxPinned : '');
 
     var html = '<table class="list">';
     html += '<tr><th style="width:64px">类型</th><th>名称</th><th style="width:80px">大小</th><th>本机路径</th><th class="ops">操作</th></tr>';
@@ -405,29 +465,50 @@ textarea {
         var item = state.items[i];
         var gone = item.exists === false;
         var isText = item.kind === 'text';
-        html += '<tr' + (gone ? ' class="gone"' : '') + '>';
-        html += '<td><span class="tag ' + (isText ? 'text' : 'file') + '">' +
-          (isText ? '文本' : '文件') + '</span></td>';
+        var isLink = item.kind === 'link';
+        var isPinned = item.pin > 0;
 
-        // 文本显示全文（过长时格子里滚动），文件显示文件名
+        html += '<tr' + (gone ? ' class="gone"' : '') + '>';
+        html += '<td><span class="tag ' + (isLink ? 'link' : (isText ? 'text' : 'file')) + '">' +
+          (isLink ? '链接' : (isText ? '文本' : '文件')) + '</span></td>';
+
+        // 文本显示全文（过长时格子里滚动）；链接显示标题 + 网址；文件显示文件名
         html += '<td>';
         if (isText) {
           html += '<div class="txt">' + escapeHtml(item.text || item.name) + '</div>';
         } else {
           html += escapeHtml(item.name);
+          if (isLink) {
+            html += '<div class="mono">' + escapeHtml(item.url) + '</div>';
+          }
         }
-        html += '<div class="tags">' + sourceTags(item) +
+        html += '<div class="tags">' +
+          (isPinned ? '<span class="tag pin">置顶 ' + escapeHtml(item.pin) + '</span>' : '') +
+          sourceTags(item) +
           (gone ? '<span class="tag gone">已失效</span>' : '') + '</div>';
         html += '</td>';
 
         html += '<td>' + (isText
           ? escapeHtml(String(item.text || '').length) + ' 字'
-          : formatSize(item.size)) + '</td>';
+          : (isLink ? '—' : formatSize(item.size))) + '</td>';
         html += '<td class="mono">' + (item.path ? escapeHtml(item.path) : '—') + '</td>';
         html += '<td class="ops">';
-        // 文本在本页就能复制，不用再去平板/前台页操作
-        if (isText) {
+
+        // 置顶：未置顶给一个「置顶」，已置顶给上移/下移/取消，全部是图形化按钮，不要求填数字
+        if (isPinned) {
+          html += '<button type="button" class="btn small ghost" title="上移" onclick="ADMIN.pin(\'' + item.id + '\',\'up\')">↑</button>';
+          html += '<button type="button" class="btn small ghost" title="下移" onclick="ADMIN.pin(\'' + item.id + '\',\'down\')">↓</button>';
+          html += '<button type="button" class="btn small ghost" onclick="ADMIN.pin(\'' + item.id + '\',\'unpin\')">取消置顶</button>';
+        } else {
+          html += '<button type="button" class="btn small ghost" onclick="ADMIN.pin(\'' + item.id + '\',\'pin\')">置顶</button>';
+        }
+
+        // 文本与链接在本页就能复制，不用再去平板/前台页操作
+        if (isText || isLink) {
           html += '<button type="button" class="btn small" onclick="ADMIN.copy(\'' + item.id + '\')">复制</button>';
+        }
+        if (isLink) {
+          html += '<a class="btn small" href="' + escapeHtml(item.url) + '" target="_blank" rel="noopener">打开</a>';
         }
         if (item.path) {
           if (gone) {
@@ -540,6 +621,47 @@ textarea {
     });
   }
 
+  function publishLink() {
+    var title = $('linkTitle').value;
+    var url = $('linkUrl').value;
+    if (!url || !url.replace(/\s/g, '')) {
+      toast('请先填写网址', true);
+      return;
+    }
+    api('/api/admin/link', { title: title, url: url }, function (ok, data) {
+      if (!ok || !data) { return; }
+      $('linkTitle').value = '';
+      $('linkUrl').value = '';
+      renderItems(data.items);
+      toast('链接已发布');
+    });
+  }
+
+  // 置顶/上移/下移都走同一个接口，服务端只做「交换相邻序号」这一件事。
+  // 故意不弹 toast：连点上下移时提示框会一直盖在列表上，反而看不清位置变化。
+  function pinItem(id, op) {
+    api('/api/admin/pin', { id: id, op: op }, function (ok, data) {
+      if (!ok || !data) { return; }
+      renderItems(data.items);
+    });
+  }
+
+  function saveRefresh() {
+    var input = $('refreshInput');
+    var value = parseInt(input.value, 10);
+    if (!value || value < 5 || value > 300) {
+      toast('刷新间隔需要在 5~300 秒之间', true);
+      return;
+    }
+    api('/api/admin/config', { refreshSeconds: value }, function (ok, data) {
+      if (!ok || !data) { return; }
+      state.refreshSeconds = data.refreshSeconds;
+      input.value = data.refreshSeconds;
+      $('refreshHint').innerHTML = '当前：每 ' + escapeHtml(data.refreshSeconds) + ' 秒刷新一次';
+      toast('已保存，平板下一次刷新时按新间隔走');
+    });
+  }
+
   function removeItem(id) {
     var item = null;
     for (var i = 0; i < state.items.length; i++) {
@@ -571,6 +693,14 @@ textarea {
       if (state.items[i].id === id) { item = state.items[i]; }
     }
     if (!item) { return; }
+    if (item.kind === 'link') {
+      if (!item.url) {
+        toast('这条链接没有网址', true);
+        return;
+      }
+      copyText(item.url);
+      return;
+    }
     if (!item.text) {
       toast('这条内容为空，没有可复制的文本', true);
       return;
@@ -588,6 +718,8 @@ textarea {
     $('btnPick').onclick = pickFiles;
     $('btnAddPaths').onclick = addPaths;
     $('btnPublishText').onclick = publishText;
+    $('btnPublishLink').onclick = publishLink;
+    $('btnSaveRefresh').onclick = saveRefresh;
     $('btnReload').onclick = function () { reload(true); };
     $('btnOpenUploadDir').onclick = openUploadDir;
     $('btnOpenProbe').onclick = function () {
@@ -601,7 +733,7 @@ textarea {
     };
   }
 
-  window.ADMIN = { remove: removeItem, reveal: revealItem, copy: copyItem };
+  window.ADMIN = { remove: removeItem, reveal: revealItem, copy: copyItem, pin: pinItem };
 
   bind();
   reload();

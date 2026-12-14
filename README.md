@@ -5,7 +5,7 @@
 Windows 端双击一个 `.exe` 就跑起来，平板浏览器打开一个地址就能**看列表、下文件、传文件、共享文本**。
 单个可执行文件，纯 Go 标准库，**零第三方依赖**。
 
-仓库地址：<https://github.com/KevinLi-167/lan-file-share> · 当前版本 **v1.0.1**
+仓库地址：<https://github.com/KevinLi-167/lan-file-share> · 当前版本 **v1.1.0**
 
 > **关于本项目**
 > 前端页面（功能划分、页面布局、交互方式）参考并致敬开源项目
@@ -18,10 +18,10 @@ Windows 端双击一个 `.exe` 就跑起来，平板浏览器打开一个地址�
 
 | 部分 | 文件 | 行数 |
 |---|---|---|
-| Go 服务端 | `main.go` / `handlers.go` / `store.go` / `pick_windows.go` / `pick_other.go` | ~1,650 |
-| 前端页面 | `web/client.html` / `admin.html` / `probe.html` | ~1,290 |
-| 自动校验 | `scripts/check-es5.mjs` / `check-render.mjs` | ~490 |
-| **合计** | | **~3,400** |
+| Go 服务端 | `main.go` / `handlers.go` / `store.go` / `config.go` / `pick_windows.go` / `pick_other.go` | ~1,900 |
+| 前端页面 | `web/client.html` / `admin.html` / `probe.html` | ~1,450 |
+| 自动校验 | `scripts/check-es5.mjs` / `check-render.mjs` | ~510 |
+| **合计** | | **~3,860** |
 
 ---
 
@@ -46,7 +46,7 @@ Windows 端双击一个 `.exe` 就跑起来，平板浏览器打开一个地址�
 |---|---|
 | 不用 `const` / `let` / 箭头函数 / 模板字符串 | 全部 `var` + `function` |
 | 不用 `fetch` / `Promise` / `async` `await` | `XMLHttpRequest` + 回调 |
-| 不用 `EventSource`(SSE) / WebSocket | `setInterval` 轮询，3 秒一次 |
+| 不用 `EventSource`(SSE) / WebSocket | `setInterval` 轮询，间隔由服务端下发（默认 20 秒） |
 | 不用 `<dialog>` | `div` 遮罩 + `display` 切换 |
 | 不用 CSS 变量 / `grid` / `flex gap` / `clamp()` / `dvh` | `table` + `inline-block` 布局，色值写死 |
 | 不用 `Blob` / `URL.createObjectURL` / `FileReader` | 下载靠 `<a href>` + 服务端 `Content-Disposition` |
@@ -146,7 +146,7 @@ http://<你的局域网IP>:5421/api/probe/download/测试.mp4
 
 `.github/workflows/release.yml` 负责自动出包，不需要本机装 Go 也能发版：
 
-- **打 tag 自动发布**：`git tag v1.0.2 && git push origin v1.0.2`
+- **打 tag 自动发布**：`git tag v1.1.0 && git push origin v1.1.0`
   → 云端自动编译，把 exe 和 `SHA256SUMS.txt` 挂到该 tag 的 Release 上（Release 已存在则覆盖附件）。
 - **手动触发**：Actions 页选 `Release` → *Run workflow*。填了 tag 就走上面的发布流程；
   留空则**只编译**并把 exe 作为 Actions 产物上传（保留 90 天），不动 Release。
@@ -204,16 +204,21 @@ http://<你的局域网IP>:5421/api/probe/download/测试.mp4
 - **选择文件…** —— 调起 Windows 原生多选文件对话框
 - **粘贴路径添加** —— 一行一个路径，适合脚本批量
 - **共享文本** —— 发一段文本给所有客户端
+- **共享链接** —— 填标题 + 网址，平板上直接显示成可点击的「打开」
+- **置顶** —— 最多 10 条，用 ↑ ↓ 按钮调位置，不用填数字；前台永远排在最前
 - **列表管理** —— 定位（在资源管理器里选中）、移除（只取消共享，**不删磁盘文件**）
+- **前台刷新间隔** —— 5~300 秒可调，默认 20 秒，改完平板不用刷新页面
 - 多个网卡时下拉切换访问地址、一键复制链接
 - 失效文件（原文件被移走/删除）会灰显并标注，定位按钮禁用
 
 ### 客户端（平板）
 
-- 共享列表，3 秒自动刷新
+- 共享列表自动刷新，间隔由服务端下发（默认 20 秒）
+- 置顶条目带标记并排在最前
 - 下载文件（支持 `Range` 断点续传）
 - 上传文件到服务端 `uploads` 目录，重名自动加 ` (1)` ` (2)`
-- 共享文本、复制文本内容
+- 共享文本、复制文本内容；文本内容本身是网址时也能一键打开
+- 链接条目一键打开
 - 复制访问链接
 
 ---
@@ -235,7 +240,8 @@ http://<你的局域网IP>:5421/api/probe/download/测试.mp4
 LANFileShare/
 ├── main.go              程序入口、路由、网卡地址枚举、浏览器唤起
 ├── handlers.go          全部 HTTP 接口
-├── store.go             共享列表内存模型 + JSON 持久化 + 文件名清洗
+├── store.go             共享列表内存模型 + JSON 持久化 + 文件名清洗 + 置顶
+├── config.go            可调设置的持久化（当前只有前台刷新间隔）
 ├── pick_windows.go      Win32 原生文件选择对话框（syscall 调用 comdlg32）
 ├── pick_other.go        非 Windows 平台的空实现，仅为编译通过
 ├── web/
@@ -256,6 +262,7 @@ LANFileShare/
 
 - `uploads/` —— 客户端上传的文件
 - `data/items.json` —— 共享列表（持久化，重启后还在）
+- `data/config.json` —— 可调设置（前台刷新间隔）
 
 ---
 
@@ -276,6 +283,9 @@ LANFileShare/
 | POST | `/api/admin/pick` | 仅本机 + 令牌 | 调起原生文件对话框 |
 | POST | `/api/admin/files` | 仅本机 + 令牌 | 登记本机文件路径 |
 | POST | `/api/admin/text` | 仅本机 + 令牌 | 发布文本 |
+| POST | `/api/admin/link` | 仅本机 + 令牌 | 发布链接（标题 + 网址，只收 http/https） |
+| POST | `/api/admin/pin` | 仅本机 + 令牌 | 置顶 / 取消置顶 / 上移 / 下移（`op` = `pin` `unpin` `up` `down`） |
+| POST | `/api/admin/config` | 仅本机 + 令牌 | 修改前台刷新间隔 |
 | POST | `/api/admin/remove` | 仅本机 + 令牌 | 移除共享条目 |
 | POST | `/api/admin/reveal` | 仅本机 + 令牌 | 在资源管理器中定位 |
 
@@ -285,7 +295,10 @@ LANFileShare/
 
 - **上传一次只能选一个文件**。老安卓对 `input[multiple]` 支持不可靠，为保证能选到文件，宁可不加 `multiple`。
   上传弹窗不会自动关闭，可以连续选多次。
-- **列表最多延迟 3 秒刷新**。老安卓的 SSE 支持不可靠，用轮询换稳定。
+- **列表刷新靠轮询，默认 20 秒**。老安卓的 SSE 支持不可靠，用轮询换稳定；
+  间隔在管理端可调（5~300 秒），临时传文件时可以调小。
+- **置顶只做「上移 / 下移」**，不提供任意拖动排序，也不按名称排序。
+  置顶上限 10 条，其余条目永远保持上传顺序。
 - **没有二维码**。旧设备渲染二维码风险高，客户端只显示可复制的链接文本。
 - 上传进度只给「正在上传…」文字状态，不给百分比（老安卓拿不到稳定网速）。
 
@@ -313,6 +326,23 @@ LANFileShare/
 ---
 
 ## 更新记录
+
+### v1.1.0
+
+第二个功能版本，三件事：
+
+- **链接子类**：共享内容多了 `kind=link` 一种。管理端填标题 + 网址，平板列表里是一个
+  可直接点开的「打开」按钮（另带「复制」）。只放行 `http` / `https`，避免把
+  `javascript:` 这类伪协议渲染成可点击链接。文本内容本身就是一个网址时，也会额外给一个「打开」。
+- **置顶**：条目可以置顶，最多 10 条。管理端用「置顶 / ↑ / ↓ / 取消置顶」四个按钮操作，
+  不要求填序号；前台置顶条目排在最前并带「置顶」标记，其余条目仍按上传顺序。
+  存的是置顶序号（0 = 普通），上移下移只是交换两条的序号，不维护独立排序表。
+- **前台刷新间隔可调**：管理端可设 5~300 秒，默认 **20 秒**（此前写死 3 秒）。
+  间隔随 `/api/items` 下发，平板不用刷新页面就会按新节奏轮询。
+
+数据兼容：旧 `items.json` 直接可用 —— 缺少 `kind` 的条目按「有路径=文件、无路径=文本」补齐，
+缺少 `pin` 的按普通条目处理，读完自动回写一次。新增的设置在 `data/config.json`，
+与共享列表分开存放。
 
 ### v1.0.2
 
@@ -365,7 +395,7 @@ LANFileShare/
 | 服务端 | Rust + Tauri（约 1,400 行 `server.rs` + 原生窗口/托盘/自动更新） | Go 标准库单文件 exe（约 1,550 行，含注释） |
 | 客户端 | 现代 JS（5 个模块、100 KB+），依赖 `fetch`/SSE/CSS 变量/`grid` | 单文件内联 ES5（`var` + `XMLHttpRequest` + `table` 布局） |
 | 管理端 | Tauri 原生窗口 | 本机浏览器打开的内嵌网页 |
-| 实时同步 | SSE | 3 秒轮询 |
+| 实时同步 | SSE | 轮询，间隔可在管理端调（默认 20 秒） |
 | 支持平台 | Windows / macOS | Windows |
 
 本项目**未复制**参考项目的源代码。

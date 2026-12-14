@@ -4,18 +4,22 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 )
 
-// Item 是一条共享条目。两种形态：
+// Item 是一条共享条目。三种形态：
 //   - kind=file：只登记本机文件路径，不复制文件内容
 //   - kind=text：一条纯文本
+//   - kind=link：一个可点击的网址（v1.1.0 新增），标题放 Name，网址放 URL
 type Item struct {
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`
@@ -25,7 +29,13 @@ type Item struct {
 	Mime      string `json:"mime,omitempty"`
 	Source    string `json:"source"`
 	Text      string `json:"text,omitempty"`
+	URL       string `json:"url,omitempty"`
 	CreatedAt int64  `json:"createdAt"`
+	// Pin 是置顶序号：0 表示不置顶，1~10 表示置顶并在前台排第几位。
+	// 之所以存「序号」而不是存一个「是否置顶」的布尔值，是因为要支持上移/下移：
+	// 交换两条的 Pin 就能换位置，不用再维护一个独立的顺序数组。
+	// 老版本数据里没有这个字段，读到 0 就是普通条目。
+	Pin int `json:"pin,omitempty"`
 	// ClientOS / ClientIP 记录「这条是谁传上来的」，只对 source=client 有意义。
 	// 只存粗粒度系统名（如 "Android 6.0.1"、"Windows"）与来源 IP，
 	// 不存完整 User-Agent：列表页只需要能区分来源，整串 UA 会让数据文件变得难读。
@@ -42,6 +52,8 @@ type PublicItem struct {
 	Size      int64  `json:"size"`
 	Source    string `json:"source"`
 	Text      string `json:"text,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Pin       int    `json:"pin,omitempty"`
 	Exists    bool   `json:"exists"`
 	CreatedAt int64  `json:"createdAt"`
 }
@@ -58,6 +70,8 @@ func (i Item) toPublic() PublicItem {
 		Size:      i.Size,
 		Source:    i.Source,
 		Text:      i.Text,
+		URL:       i.URL,
+		Pin:       i.Pin,
 		Exists:    exists,
 		CreatedAt: i.CreatedAt,
 	}
@@ -98,7 +112,68 @@ func (s *Store) Load() error {
 	if items != nil {
 		s.items = items
 	}
+	// 老数据（v1.0.x 及更早）里可能缺少 kind 或 pin 这些后加的字段，
+	// 读完顺手补齐并落盘一次，之后各处就不用再考虑空值分支。
+	kindFixed := s.migrateLocked()
+	pinFixed := s.normalizePinsLocked()
+	if kindFixed || pinFixed {
+		if err := s.save(); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// migrateLocked 补齐缺失或非法的 Kind。有 Path 的当作文件，否则当作文本。
+// 必须在持有锁的情况下调用。
+func (s *Store) migrateLocked() bool {
+	changed := false
+	for i := range s.items {
+		switch s.items[i].Kind {
+		case "file", "text", "link":
+		default:
+			if s.items[i].Path != "" {
+				s.items[i].Kind = "file"
+			} else {
+				s.items[i].Kind = "text"
+			}
+			changed = true
+		}
+	}
+	return changed
+}
+
+// normalizePinsLocked 把置顶序号压紧成连续的 1..n，并丢掉超额的部分。
+// 手改过 items.json、或两条置顶序号撞车时，展示顺序才不会乱。
+// 必须在持有锁的情况下调用。
+func (s *Store) normalizePinsLocked() bool {
+	type pinnedRef struct {
+		idx int
+		pin int
+	}
+	var refs []pinnedRef
+	for i := range s.items {
+		if s.items[i].Pin > 0 {
+			refs = append(refs, pinnedRef{idx: i, pin: s.items[i].Pin})
+		}
+	}
+	if len(refs) == 0 {
+		return false
+	}
+	sort.SliceStable(refs, func(i, j int) bool { return refs[i].pin < refs[j].pin })
+
+	changed := false
+	for pos, ref := range refs {
+		want := pos + 1
+		if want > maxPinned {
+			want = 0
+		}
+		if s.items[ref.idx].Pin != want {
+			s.items[ref.idx].Pin = want
+			changed = true
+		}
+	}
+	return changed
 }
 
 // save 必须在持有锁的情况下调用。
@@ -122,13 +197,30 @@ func (s *Store) save() error {
 	return nil
 }
 
+// orderedLocked 返回按展示顺序排好的副本：置顶条目按 Pin 升序排在最前，
+// 其余保持入库顺序（也就是上传/添加的先后）。
+// 用稳定排序且普通条目一律返回 false，所以非置顶部分的相对顺序绝对不会被打乱。
+func (s *Store) orderedLocked() []Item {
+	out := make([]Item, len(s.items))
+	copy(out, s.items)
+	sort.SliceStable(out, func(i, j int) bool {
+		pi, pj := out[i].Pin, out[j].Pin
+		if (pi > 0) != (pj > 0) {
+			return pi > 0
+		}
+		if pi > 0 && pj > 0 {
+			return pi < pj
+		}
+		return false
+	})
+	return out
+}
+
 func (s *Store) List() []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	out := make([]Item, len(s.items))
-	copy(out, s.items)
-	return out
+	return s.orderedLocked()
 }
 
 func (s *Store) Get(id string) (Item, bool) {
@@ -173,6 +265,8 @@ func (s *Store) Remove(id string) (Item, bool, error) {
 			continue
 		}
 		s.items = append(s.items[:idx], s.items[idx+1:]...)
+		// 删掉的如果正好是置顶条目，序号会留个空档，顺手压紧
+		s.normalizePinsLocked()
 		return it, true, s.save()
 	}
 	return Item{}, false, nil
@@ -191,6 +285,7 @@ func (s *Store) RemoveByPath(path string) error {
 		kept = append(kept, it)
 	}
 	s.items = kept
+	s.normalizePinsLocked()
 	return s.save()
 }
 
@@ -204,6 +299,102 @@ func (s *Store) HasPath(path string) bool {
 		}
 	}
 	return false
+}
+
+// ---------------------------------------------------------------- 置顶
+
+// maxPinned 是置顶条数的上限。10 条刚好铺满老安卓平板的一屏，
+// 再多就失去「置顶」的意义了（本项目不提供任意拖动排序）。
+const maxPinned = 10
+
+var (
+	errItemNotFound = errors.New("条目不存在")
+	errPinFull      = fmt.Errorf("置顶最多 %d 条，请先取消一条再置顶", maxPinned)
+)
+
+// Pin 调整置顶状态。op 取值：
+//   - "pin"   加入置顶，排在现有置顶之后
+//   - "unpin" 取消置顶，回到普通列表的上传顺序
+//   - "up"    与上一条置顶交换位置
+//   - "down"  与下一条置顶交换位置
+//
+// 每次改完都压紧序号，保证前台拿到的永远是连续的 1..n，中间不会留空。
+func (s *Store) Pin(id, op string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := -1
+	for i := range s.items {
+		if s.items[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return errItemNotFound
+	}
+
+	// 先把当前置顶条目按序号排出来，上移/下移都是在这一串里换位置
+	var pinned []int
+	for i := range s.items {
+		if s.items[i].Pin > 0 {
+			pinned = append(pinned, i)
+		}
+	}
+	sort.SliceStable(pinned, func(i, j int) bool {
+		return s.items[pinned[i]].Pin < s.items[pinned[j]].Pin
+	})
+
+	switch op {
+	case "pin":
+		if s.items[idx].Pin > 0 {
+			return nil
+		}
+		if len(pinned) >= maxPinned {
+			return errPinFull
+		}
+		s.items[idx].Pin = s.nextPinLocked()
+	case "unpin":
+		if s.items[idx].Pin == 0 {
+			return nil
+		}
+		s.items[idx].Pin = 0
+	case "up", "down":
+		pos := -1
+		for i, at := range pinned {
+			if at == idx {
+				pos = i
+				break
+			}
+		}
+		if pos < 0 {
+			return nil // 普通条目没有位置可换
+		}
+		target := pos - 1
+		if op == "down" {
+			target = pos + 1
+		}
+		if target < 0 || target >= len(pinned) {
+			return nil // 已经在最前/最后，按钮点了也不报错
+		}
+		a, b := pinned[pos], pinned[target]
+		s.items[a].Pin, s.items[b].Pin = s.items[b].Pin, s.items[a].Pin
+	default:
+		return fmt.Errorf("不支持的置顶操作: %s", op)
+	}
+
+	s.normalizePinsLocked()
+	return s.save()
+}
+
+func (s *Store) nextPinLocked() int {
+	max := 0
+	for i := range s.items {
+		if s.items[i].Pin > max {
+			max = s.items[i].Pin
+		}
+	}
+	return max + 1
 }
 
 func newID() string {
@@ -344,4 +535,48 @@ func textItem(text string) Item {
 		Source:    "client",
 		CreatedAt: time.Now().Unix(),
 	}
+}
+
+// linkItem 构造一条链接条目。标题留空时用「域名/路径」兜底，
+// 保证列表里不会出现一条没有名字的链接。
+//
+// 只放行 http / https：这条链接会原样渲染成 <a href>，
+// 如果允许 javascript: 之类的伪协议，管理端就等于给了自己一个 XSS 口子。
+func linkItem(title, rawURL string) (Item, error) {
+	value := strings.TrimSpace(rawURL)
+	if value == "" {
+		return Item{}, errors.New("网址不能为空")
+	}
+	// 用户经常只贴 example.com，补一个默认协议，省一次报错
+	if !strings.Contains(value, "://") {
+		value = "http://" + value
+	}
+
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Host == "" {
+		return Item{}, fmt.Errorf("网址格式不正确: %s", rawURL)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return Item{}, fmt.Errorf("只支持 http / https 链接，当前是 %s", parsed.Scheme)
+	}
+	value = parsed.String()
+
+	name := strings.TrimSpace(title)
+	if name == "" {
+		name = parsed.Host
+		if path := strings.Trim(parsed.Path, "/"); path != "" {
+			name = parsed.Host + "/" + path
+		}
+	}
+	if runes := []rune(name); len(runes) > 120 {
+		name = string(runes[:120]) + "..."
+	}
+
+	return Item{
+		Kind:      "link",
+		Name:      name,
+		URL:       value,
+		Size:      int64(len(value)),
+		CreatedAt: time.Now().Unix(),
+	}, nil
 }

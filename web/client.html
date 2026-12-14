@@ -121,7 +121,9 @@ table.list th, table.list td {
 table.list th { font-size: 13px; font-weight: normal; color: #909399; border-bottom: 1px solid #dcdfe6; }
 table.list tr.gone td { color: #b8bfc9; text-decoration: line-through; }
 th.c-size, td.c-size { width: 84px; white-space: nowrap; }
-th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
+/* 链接条目要同时放「打开」和「复制」，留出两行余量，宁可折行也不挤成一团 */
+th.c-op, td.c-op { width: 120px; text-align: right; }
+td.c-op .btn { margin-bottom: 4px; }
 .empty { text-align: center; color: #a8b0ba; padding: 26px 0 !important; }
 .tag {
   display: inline-block;
@@ -135,6 +137,8 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
   margin-right: 5px;
   text-decoration: none;
 }
+.tag.link { color: #6b46c1; border-color: #d3c4f5; background: #f4f0ff; }
+.tag.pin { color: #a8621a; border-color: #f0b27a; background: #fdf1e5; font-weight: bold; }
 .dead { font-size: 13px; color: #c0c4cc; }
 
 .mask {
@@ -295,7 +299,9 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
 
 <script>
 (function () {
-  var POLL_INTERVAL = 3000;
+  // 默认轮询间隔。真正的值由服务端下发（管理端可调），这里只是拿不到时的兜底。
+  var DEFAULT_POLL_MS = 20000;
+  var pollMs = DEFAULT_POLL_MS;
   var itemsById = {};
   var listKey = '';
   var failCount = 0;
@@ -390,7 +396,7 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
 
   // manual 不为空表示用户点了刷新按钮，需要按钮级反馈：点击立即变「刷新中…」
   // 并禁用，结束后显示「已刷新 10:38:05」或「刷新失败」，2.4 秒后恢复原文案。
-  // 轮询调用（manual 为空）不碰按钮状态，避免每 3 秒闪一下。
+  // 轮询调用（manual 为空）不碰按钮状态，避免每隔几秒闪一下。
   function loadItems(force, manual) {
     if (manual) {
       if (manual.btn.disabled) { return; }
@@ -427,6 +433,9 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
       $('stoppedNotice').className = 'notice';
       setStatus('已连接', 'ok');
 
+      // 轮询间隔由服务端下发，管理端改了之后这里会跟着重建定时器
+      if (data) { applyRefresh(data.refreshSeconds); }
+
       if (data && data.hostname && !$('hostName').getAttribute('data-locked')) {
         $('hostName').innerHTML = escapeHtml(data.hostname);
         $('hostName').setAttribute('data-locked', '1');
@@ -439,11 +448,23 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
     });
   }
 
+  // applyRefresh 按服务端下发的秒数重建轮询定时器。
+  // 管理端把间隔从 20 秒改成 60 秒后，平板不用刷新页面，下一轮就按新节奏走。
+  function applyRefresh(seconds) {
+    var ms = Number(seconds) * 1000;
+    if (!ms || ms < 5000) { ms = DEFAULT_POLL_MS; }
+    if (ms === pollMs && pollTimer) { return; }
+    pollMs = ms;
+    if (pollTimer) { clearInterval(pollTimer); }
+    pollTimer = setInterval(function () { loadItems(false); }, pollMs);
+  }
+
   function render(items, force) {
     var key = '';
     var i;
     for (i = 0; i < items.length; i++) {
-      key += items[i].id + (items[i].exists ? '1' : '0') + '|';
+      // key 里带上 pin：只调整置顶序号时顺序可能不变，但标记要跟着变
+      key += items[i].id + (items[i].exists ? '1' : '0') + (items[i].pin || 0) + '|';
     }
     if (!force && key === listKey) { return; }
     listKey = key;
@@ -467,19 +488,48 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
     $('listBox').innerHTML = html;
   }
 
+  // 纯链接判定：只认 http/https 开头的单个地址。
+  // 文本里夹了别的话就不做「打开」按钮，免得把一段说明文字当成网址。
+  var HTTP_URL_RE = /^https?:\/\/[^\s]+$/i;
+
+  function isDirectLink(text) {
+    return HTTP_URL_RE.test(String(text || '').replace(/^\s+|\s+$/g, ''));
+  }
+
+  function openButton(url, label) {
+    return '<a class="btn small" href="' + escapeHtml(url) +
+      '" target="_blank" rel="noopener">' + label + '</a>';
+  }
+
   function rowHtml(item) {
     var html = '<tr' + (item.exists ? '' : ' class="gone"') + '>';
+    // 置顶标记放在最前面，平板上扫一眼就知道为什么这条排在上面
+    var pinTag = item.pin > 0 ? '<span class="tag pin">置顶</span>' : '';
 
-    if (item.kind === 'text') {
-      html += '<td><span class="tag">文本</span>' + escapeHtml(item.name) + '</td>';
-      html += '<td class="c-size">' + textLength(item.text) + ' 字</td>';
+    if (item.kind === 'link') {
+      html += '<td>' + pinTag + '<span class="tag link">链接</span>' + escapeHtml(item.name) + '</td>';
+      html += '<td class="c-size">—</td>';
       html += '<td class="c-op">';
+      html += openButton(item.url, '打开');
       html += '<button type="button" class="btn small green" onclick="FS.copyText(\'' + item.id + '\')">复制</button>';
       html += '</td>';
       return html + '</tr>';
     }
 
-    html += '<td>' + escapeHtml(item.name) + '</td>';
+    if (item.kind === 'text') {
+      html += '<td>' + pinTag + '<span class="tag">文本</span>' + escapeHtml(item.name) + '</td>';
+      html += '<td class="c-size">' + textLength(item.text) + ' 字</td>';
+      html += '<td class="c-op">';
+      // 文本内容本身就是个网址时，直接给一个「打开」，不用先复制再粘到地址栏
+      if (isDirectLink(item.text)) {
+        html += openButton(String(item.text).replace(/^\s+|\s+$/g, ''), '打开');
+      }
+      html += '<button type="button" class="btn small green" onclick="FS.copyText(\'' + item.id + '\')">复制</button>';
+      html += '</td>';
+      return html + '</tr>';
+    }
+
+    html += '<td>' + pinTag + escapeHtml(item.name) + '</td>';
     html += '<td class="c-size">' + formatSize(item.size) + '</td>';
     html += '<td class="c-op">';
     if (item.exists) {
@@ -535,6 +585,14 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
   function copyText(id) {
     var item = itemsById[id];
     if (!item) { return; }
+    if (item.kind === 'link') {
+      if (!item.url) {
+        toast('这条链接没有网址');
+        return;
+      }
+      copyWithFallback(item.url, '已复制链接');
+      return;
+    }
     if (!item.text) {
       toast('这条文本内容为空');
       return;
@@ -679,8 +737,8 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
     bindEvents();
     loadItems(true);
 
-    if (pollTimer) { clearInterval(pollTimer); }
-    pollTimer = setInterval(function () { loadItems(false); }, POLL_INTERVAL);
+    // 先用默认间隔把轮询跑起来，收到服务端下发的时间后会自己重建
+    applyRefresh(0);
   }
 
   window.FS = { copyText: copyText };
