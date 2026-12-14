@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -59,6 +60,8 @@ func (a *App) handlePublishText(w http.ResponseWriter, r *http.Request) {
 	}
 
 	item := textItem(text)
+	item.Source = "client"
+	item.ClientOS, item.ClientIP = clientMeta(r)
 	saved, err := a.store.Add(item)
 	if err != nil {
 		writeText(w, http.StatusInternalServerError, "保存文本失败: "+err.Error())
@@ -467,7 +470,7 @@ func (a *App) receiveFiles(r *http.Request) ([]Item, error) {
 
 	var saved []Item
 	for _, header := range r.MultipartForm.File["file"] {
-		item, err := a.saveMultipartFile(header)
+		item, err := a.saveMultipartFile(r, header)
 		if err != nil {
 			return saved, err
 		}
@@ -478,7 +481,7 @@ func (a *App) receiveFiles(r *http.Request) ([]Item, error) {
 	return saved, nil
 }
 
-func (a *App) saveMultipartFile(header *multipart.FileHeader) (*Item, error) {
+func (a *App) saveMultipartFile(r *http.Request, header *multipart.FileHeader) (*Item, error) {
 	source, err := header.Open()
 	if err != nil {
 		return nil, fmt.Errorf("读取上传文件失败: %w", err)
@@ -504,6 +507,8 @@ func (a *App) saveMultipartFile(header *multipart.FileHeader) (*Item, error) {
 		Mime:      header.Header.Get("Content-Type"),
 		Source:    "client",
 		CreatedAt: nowUnix(),
+		ClientOS:  clientOS(r.UserAgent()),
+		ClientIP:  clientAddr(r),
 	}, nil
 }
 
@@ -531,6 +536,8 @@ func (a *App) saveRawBody(r *http.Request, rawName string) ([]Item, error) {
 		Mime:      r.Header.Get("Content-Type"),
 		Source:    "client",
 		CreatedAt: nowUnix(),
+		ClientOS:  clientOS(r.UserAgent()),
+		ClientIP:  clientAddr(r),
 	}}, nil
 }
 
@@ -701,6 +708,62 @@ func mimeByExt(path string) string {
 
 func nowUnix() int64 {
 	return time.Now().Unix()
+}
+
+// ---------------------------------------------------------------- 上传来源识别
+
+var (
+	androidVersionRe = regexp.MustCompile(`(?i)android[\s/]([0-9][0-9.]*)`)
+	iosVersionRe     = regexp.MustCompile(`(?i)OS ([0-9]+(?:_[0-9]+)*) like Mac OS X`)
+)
+
+// clientMeta 采集上传来源的设备信息，管理端据此区分「这条是谁传的」。
+func clientMeta(r *http.Request) (osName, ip string) {
+	return clientOS(r.UserAgent()), clientAddr(r)
+}
+
+// clientOS 把 User-Agent 归纳成一个可读的设备名。
+//
+// 只做粗粒度判断（能区分 Windows / 安卓 / iOS 够用了），刻意不引入 UA 解析库：
+// 项目坚持零第三方依赖，而且这里出错也只是标签显示不准，不影响功能。
+// 老版本 items.json 里没有这两个字段，管理端会跳过不显示。
+func clientOS(ua string) string {
+	lower := strings.ToLower(strings.TrimSpace(ua))
+	if lower == "" {
+		return ""
+	}
+
+	switch {
+	case strings.Contains(lower, "harmonyos") || strings.Contains(lower, "openharmony"):
+		return "HarmonyOS"
+
+	case strings.Contains(lower, "android"):
+		// 安卓 UA 里带版本号，能拿到就拼上，例如 "Android 6.0.1"
+		if m := androidVersionRe.FindStringSubmatch(ua); m != nil {
+			if v := strings.Trim(m[1], "."); v != "" {
+				return "Android " + v
+			}
+		}
+		return "Android"
+
+	case strings.Contains(lower, "iphone") || strings.Contains(lower, "ipad") || strings.Contains(lower, "ipod"):
+		// iOS UA 的版本号写成 "OS 17_1 like Mac OS X"
+		if m := iosVersionRe.FindStringSubmatch(ua); m != nil {
+			return "iOS " + strings.ReplaceAll(m[1], "_", ".")
+		}
+		return "iOS"
+
+	case strings.Contains(lower, "windows"):
+		return "Windows"
+
+	case strings.Contains(lower, "macintosh") || strings.Contains(lower, "mac os x"):
+		return "macOS"
+
+	case strings.Contains(lower, "linux"):
+		return "Linux"
+	}
+
+	return "其他"
 }
 
 // receiveProbeFile 读取一次上传但直接丢弃内容，只回报服务端看到的原始文件名。

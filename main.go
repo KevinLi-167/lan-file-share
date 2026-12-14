@@ -20,7 +20,7 @@ import (
 // version 是编译期可覆盖的版本号。必须是变量（不能是 const），这样 build.cmd 与
 // GitHub Actions 才能用 -ldflags "-X main.version=x.y.z" 把版本号写进二进制。
 // 不带 ldflags 直接 go build 时使用下面的默认值。
-var version = "1.0.1"
+var version = "1.0.2"
 
 //go:embed web/client.html
 var clientPage string
@@ -39,6 +39,11 @@ var virtualAdapterHints = []string{
 	"zerotier", "tailscale", "radmin", "clash", "singbox", "sing-box",
 	"openvpn", "wireguard", "vpn", "proxy", "ppp", "teredo", "isatap", "6to4",
 	"virtual", "pseudo", "tunnel", "nordlynx", "utun", "vgate",
+	// 以下是 Windows 自带但别人连不上的适配器：
+	// 「本地连接* N」/「Local Area Connection* N」= Microsoft Wi-Fi Direct 虚拟适配器，
+	// 地址通常是 192.168.137.1；「hosted network」是旧版承载网络。
+	// 不滤掉的话，管理页会把 192.168.137.1 当成首选地址发给平板。
+	"本地连接*", "local area connection*", "wi-fi direct", "microsoft wi-fi", "hosted network",
 }
 
 type App struct {
@@ -176,7 +181,7 @@ func (a *App) page(body string) http.HandlerFunc {
 }
 
 func (a *App) handleAdminPage(w http.ResponseWriter, r *http.Request) {
-	if !isLoopback(r) {
+	if !isLocalRequest(r) {
 		http.Error(w, "管理页仅允许在运行本服务的电脑上打开", http.StatusForbidden)
 		return
 	}
@@ -192,10 +197,11 @@ func (a *App) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // adminOnly 保证管理端接口只有本机浏览器能调用。
-// 双重校验：来源必须是回环地址，且必须带上页面注入的令牌，防止普通网页跨站伪造请求。
+// 双重校验：来源必须是本机（回环地址或本机网卡地址），且必须带上页面注入的令牌，
+// 防止普通网页跨站伪造请求。
 func (a *App) adminOnly(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !isLoopback(r) {
+		if !isLocalRequest(r) {
 			http.Error(w, "该接口仅允许本机调用", http.StatusForbidden)
 			return
 		}
@@ -225,13 +231,44 @@ func clientAddr(r *http.Request) string {
 	return host
 }
 
-func isLoopback(r *http.Request) bool {
+// isLocalRequest 判断请求是否来自「运行本服务的这台电脑」。
+//
+// 只认回环地址是不够的：用户经常用本机的局域网 IP 打开管理页
+// （例如 http://172.16.99.102:5421/admin），这种请求的 RemoteAddr 是本机网卡地址，
+// 不是 127.0.0.1，之前会被误判成外部设备而返回 403。所以这里把
+// 「来源 IP 等于本机任一网卡地址」也视为本机。
+//
+// 安全性：局域网里的其它设备不可能让 TCP 来源地址变成这台机器的网卡地址，
+// 因此这个放宽不会让外部设备拿到管理权限；令牌校验照旧保留。
+func isLocalRequest(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	return isOwnAddress(ip)
+}
+
+// isOwnAddress 判断该地址是否属于本机某个网卡。
+// 每次调用都重新枚举（几微秒），不做缓存：换网线、改 DHCP 之后缓存会失效，
+// 而且这种「明明是本机却打不开」的问题极难排查。
+func isOwnAddress(ip net.IP) bool {
+	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return false
 	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	for _, addr := range addrs {
+		if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveExeDir() string {
@@ -322,6 +359,12 @@ func lanURLs(port int) []string {
 			}
 			// /31 和 /32 是点对点链路（隧道、虚拟网关），不是能给平板访问的局域网地址
 			if ones, bits := ipNet.Mask.Size(); bits == 32 && ones >= 31 {
+				continue
+			}
+			// 192.168.137.0/24 是 Windows「网络共享(ICS)」的固定虚拟网段
+			// （手机通过 USB/蓝牙共用电脑上网时出现），不是真正的局域网地址。
+			// 按网段再拦一层：个别机器上适配器名字不一定是「本地连接*」。
+			if ip[0] == 192 && ip[1] == 168 && ip[2] == 137 {
 				continue
 			}
 			entries = append(entries, entry{

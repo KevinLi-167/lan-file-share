@@ -26,6 +26,12 @@ type Item struct {
 	Source    string `json:"source"`
 	Text      string `json:"text,omitempty"`
 	CreatedAt int64  `json:"createdAt"`
+	// ClientOS / ClientIP 记录「这条是谁传上来的」，只对 source=client 有意义。
+	// 只存粗粒度系统名（如 "Android 6.0.1"、"Windows"）与来源 IP，
+	// 不存完整 User-Agent：列表页只需要能区分来源，整串 UA 会让数据文件变得难读。
+	// 老版本数据里没有这两个字段，读到空值时管理端不显示对应标签。
+	ClientOS string `json:"clientOs,omitempty"`
+	ClientIP string `json:"clientIp,omitempty"`
 }
 
 // PublicItem 是发给客户端的裁剪版，不暴露本机磁盘路径。

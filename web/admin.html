@@ -95,6 +95,37 @@ table.list td.ops .btn { margin-left: 4px; }
 .tag.gone { border-color: #fbc4c4; background: #fef0f0; color: #c45656; }
 .tag.client { border-color: #ffd596; background: #fdf6ec; color: #b88230; }
 
+/* 来源标签：设备系统按类型分色，IP 与时间用中性色 */
+.tag.os { border-color: #dcdfe6; background: #f5f7fa; color: #606266; }
+.tag.os.win { border-color: #b3d8ff; background: #ecf5ff; color: #2b6cb0; }
+.tag.os.android { border-color: #b3e19d; background: #f0f9eb; color: #529b2e; }
+.tag.os.ios { border-color: #d3c4f5; background: #f4f0ff; color: #6b46c1; }
+.tag.os.mac { border-color: #a8d8e8; background: #ecf8fc; color: #22738c; }
+.tag.os.linux { border-color: #ffd596; background: #fdf6ec; color: #b88230; }
+.tag.os.harmony { border-color: #a8d8e8; background: #ecf8fc; color: #22738c; }
+.tag.ip {
+  font-family: Consolas, "Courier New", monospace;
+  border-color: #e4e8ee; background: #fafbfc; color: #606266;
+}
+.tag.time { border-color: #ebeef5; background: #fafbfc; color: #909399; }
+.tags { margin-top: 5px; }
+.tags .tag { margin-right: 4px; }
+
+/* 文本条目在管理端显示全文，过长时在格子里滚动，不再被截断成 40 字 */
+td .txt {
+  max-height: 132px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #303133;
+  background: #fafbfc;
+  border: 1px solid #ebeef5;
+  border-radius: 3px;
+  padding: 6px 8px;
+}
+
 textarea {
   width: 100%;
   min-height: 84px;
@@ -294,6 +325,45 @@ textarea {
       '共享列表：' + escapeHtml(info.dataFile);
   }
 
+  // 设备名归类，只用于选颜色，判断不出来时用中性色
+  function osClass(osName) {
+    var lower = String(osName || '').toLowerCase();
+    if (lower.indexOf('windows') >= 0) { return 'win'; }
+    if (lower.indexOf('android') >= 0) { return 'android'; }
+    if (lower.indexOf('ios') >= 0) { return 'ios'; }
+    if (lower.indexOf('macos') >= 0) { return 'mac'; }
+    if (lower.indexOf('linux') >= 0) { return 'linux'; }
+    if (lower.indexOf('harmonyos') >= 0) { return 'harmony'; }
+    return 'other';
+  }
+
+  function pad2(value) {
+    return value < 10 ? '0' + value : '' + value;
+  }
+
+  function formatTime(sec) {
+    sec = Number(sec) || 0;
+    if (!sec) { return '—'; }
+    var d = new Date(sec * 1000);
+    return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' +
+      pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  // sourceTags 渲染「谁传的」：设备系统 + 来源 IP + 上传时间。
+  // 本机（管理端）添加的条目不显示设备和 IP，只显示时间。
+  function sourceTags(item) {
+    var html = '';
+    if (item.source === 'client') {
+      html += '<span class="tag os ' + osClass(item.clientOs) + '">' +
+        escapeHtml(item.clientOs || '未知设备') + '</span>';
+      if (item.clientIp) {
+        html += '<span class="tag ip">' + escapeHtml(item.clientIp) + '</span>';
+      }
+    }
+    html += '<span class="tag time">' + escapeHtml(formatTime(item.createdAt)) + '</span>';
+    return html;
+  }
+
   function renderItems(items) {
     state.items = items || [];
     $('countLine').innerHTML = '共 ' + state.items.length + ' 条';
@@ -307,17 +377,31 @@ textarea {
       for (var i = 0; i < state.items.length; i++) {
         var item = state.items[i];
         var gone = item.exists === false;
+        var isText = item.kind === 'text';
         html += '<tr' + (gone ? ' class="gone"' : '') + '>';
-        html += '<td><span class="tag ' + (item.kind === 'text' ? 'text' : 'file') + '">' +
-          (item.kind === 'text' ? '文本' : '文件') + '</span></td>';
-        html += '<td>' + escapeHtml(item.name) +
-          (item.source === 'client' ? ' <span class="tag client">平板上传</span>' : '') +
-          (gone ? ' <span class="tag gone">已失效</span>' : '') + '</td>';
-        html += '<td>' + (item.kind === 'text'
+        html += '<td><span class="tag ' + (isText ? 'text' : 'file') + '">' +
+          (isText ? '文本' : '文件') + '</span></td>';
+
+        // 文本显示全文（过长时格子里滚动），文件显示文件名
+        html += '<td>';
+        if (isText) {
+          html += '<div class="txt">' + escapeHtml(item.text || item.name) + '</div>';
+        } else {
+          html += escapeHtml(item.name);
+        }
+        html += '<div class="tags">' + sourceTags(item) +
+          (gone ? '<span class="tag gone">已失效</span>' : '') + '</div>';
+        html += '</td>';
+
+        html += '<td>' + (isText
           ? escapeHtml(String(item.text || '').length) + ' 字'
           : formatSize(item.size)) + '</td>';
         html += '<td class="mono">' + (item.path ? escapeHtml(item.path) : '—') + '</td>';
         html += '<td class="ops">';
+        // 文本在本页就能复制，不用再去平板/前台页操作
+        if (isText) {
+          html += '<button type="button" class="btn small" onclick="ADMIN.copy(\'' + item.id + '\')">复制</button>';
+        }
         if (item.path) {
           if (gone) {
             html += '<button type="button" class="btn small ghost" disabled="disabled">定位</button>';
@@ -428,6 +512,22 @@ textarea {
     });
   }
 
+  // copyItem 把文本条目的全文复制到剪贴板。
+  // 按 id 从 state 里取内容，而不是把文本拼进 onclick 字符串——
+  // 文本里带引号/换行时会破坏 HTML，也会带来注入风险。
+  function copyItem(id) {
+    var item = null;
+    for (var i = 0; i < state.items.length; i++) {
+      if (state.items[i].id === id) { item = state.items[i]; }
+    }
+    if (!item) { return; }
+    if (!item.text) {
+      toast('这条内容为空，没有可复制的文本', true);
+      return;
+    }
+    copyText(item.text);
+  }
+
   function openUploadDir() {
     api('/api/admin/open-upload-dir', {}, function (ok) {
       if (ok) { toast('已打开上传保存目录'); }
@@ -451,7 +551,7 @@ textarea {
     };
   }
 
-  window.ADMIN = { remove: removeItem, reveal: revealItem };
+  window.ADMIN = { remove: removeItem, reveal: revealItem, copy: copyItem };
 
   bind();
   reload();
