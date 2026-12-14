@@ -132,7 +132,13 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/probe/download", a.handleProbeDownload)
 	mux.HandleFunc("/api/probe/download/", a.handleProbeDownload)
 	mux.HandleFunc("/api/download/", a.handleDownload)
+	// 页面有两套等价入口，刻意都保留，谁都不删：
+	//   - 不带后缀的短路径 /client、/admin、/probe：供本机手动输入，少打 5 个字符
+	//   - 带 .html 的字面路径 /client.html、/probe.html：对外公开，便于直接做成链接
+	// 两者渲染同一份页面，只是地址不同。/admin 与 /admin.html 已等价注册在下方。
+	mux.HandleFunc("/probe", a.page(probePage))
 	mux.HandleFunc("/probe.html", a.page(probePage))
+	mux.HandleFunc("/client", a.page(clientPage))
 	mux.HandleFunc("/client.html", a.page(clientPage))
 
 	// 浏览器总会自动请求 /favicon.ico。老安卓上这个 404 会在控制台里刷一行错误，

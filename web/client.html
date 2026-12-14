@@ -74,6 +74,29 @@ body {
 .btn.green:active { background: #e1f3d8; }
 .btn.ghost { border-color: #dcdfe6; background: #ffffff; color: #606266; }
 .btn[disabled] { opacity: 0.45; }
+/* 刷新按钮的加载指示：不依赖脚本动画库，老 WebKit 也认 -webkit-animation。
+   即使浏览器不支持动画，也只会显示一个静止的缺口圆环，仍能看出「正在刷新」。 */
+.spin {
+  display: none;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  vertical-align: middle;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  -webkit-animation: fs-spin 0.7s linear infinite;
+  animation: fs-spin 0.7s linear infinite;
+}
+.spin.on { display: inline-block; }
+@-webkit-keyframes fs-spin {
+  from { -webkit-transform: rotate(0deg); }
+  to { -webkit-transform: rotate(360deg); }
+}
+@keyframes fs-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
 
 .toolbar { margin-bottom: 10px; }
 .toolbar .btn { margin: 0 8px 8px 0; }
@@ -212,7 +235,7 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
   <div class="notice" id="stoppedNotice">
     <strong>分享已停止</strong>
     <p>对方电脑上的共享已经关闭，重新开启后再刷新本页即可。</p>
-    <button type="button" class="btn small" id="btnRefreshTop">刷新页面</button>
+    <button type="button" class="btn small" id="btnRefreshTop"><span class="spin" id="spinRefreshTop"></span><span id="labelRefreshTop">刷新页面</span></button>
   </div>
 
   <div class="card">
@@ -223,7 +246,7 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
     <div class="toolbar">
       <button type="button" class="btn green" id="btnText">共享文本</button>
       <button type="button" class="btn" id="btnFile">上传文件</button>
-      <button type="button" class="btn ghost" id="btnRefresh">刷新</button>
+      <button type="button" class="btn ghost" id="btnRefresh"><span class="spin" id="spinRefresh"></span><span id="labelRefresh">刷新</span></button>
     </div>
     <div id="listBox"></div>
   </div>
@@ -276,6 +299,7 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
   var itemsById = {};
   var listKey = '';
   var failCount = 0;
+  var refreshTimer = null;
   var pollTimer = null;
   var toastTimer = null;
 
@@ -300,6 +324,15 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
 
   function textLength(text) {
     return String(text === null || text === undefined ? '' : text).length;
+  }
+
+  function pad2(value) {
+    return value < 10 ? '0' + value : '' + value;
+  }
+
+  function clockText() {
+    var d = new Date();
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
   }
 
   function setStatus(text, kind) {
@@ -355,7 +388,28 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
     return url;
   }
 
-  function loadItems(force) {
+  // manual 不为空表示用户点了刷新按钮，需要按钮级反馈：点击立即变「刷新中…」
+  // 并禁用，结束后显示「已刷新 10:38:05」或「刷新失败」，2.4 秒后恢复原文案。
+  // 轮询调用（manual 为空）不碰按钮状态，避免每 3 秒闪一下。
+  function loadItems(force, manual) {
+    if (manual) {
+      if (manual.btn.disabled) { return; }
+      manual.btn.disabled = true;
+      manual.spin.className = 'spin on';
+      manual.label.innerHTML = '刷新中…';
+    }
+
+    function finish(ok) {
+      if (!manual) { return; }
+      manual.btn.disabled = false;
+      manual.spin.className = 'spin';
+      manual.label.innerHTML = ok ? ('已刷新 ' + clockText()) : '刷新失败';
+      if (refreshTimer) { clearTimeout(refreshTimer); }
+      refreshTimer = setTimeout(function () {
+        manual.label.innerHTML = manual.text;
+      }, 2400);
+    }
+
     request('GET', '/api/items?_=' + (new Date().getTime()), null, null, function (ok, status, data) {
       if (!ok) {
         failCount++;
@@ -365,6 +419,7 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
         } else {
           setStatus('正在重试…', 'err');
         }
+        finish(false);
         return;
       }
 
@@ -380,6 +435,7 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
         }
       }
       render(data && data.items ? data.items : [], force);
+      finish(true);
     });
   }
 
@@ -580,8 +636,22 @@ th.c-op, td.c-op { width: 86px; white-space: nowrap; text-align: right; }
     on($('btnFileClose'), 'click', function () { hideMask('fileMask'); });
     on($('fileInput'), 'change', doUpload);
 
-    on($('btnRefresh'), 'click', function () { loadItems(true); });
-    on($('btnRefreshTop'), 'click', function () { loadItems(true); });
+    on($('btnRefresh'), 'click', function () {
+      loadItems(true, {
+        btn: $('btnRefresh'),
+        spin: $('spinRefresh'),
+        label: $('labelRefresh'),
+        text: '刷新'
+      });
+    });
+    on($('btnRefreshTop'), 'click', function () {
+      loadItems(true, {
+        btn: $('btnRefreshTop'),
+        spin: $('spinRefreshTop'),
+        label: $('labelRefreshTop'),
+        text: '刷新页面'
+      });
+    });
 
     on($('btnCopyAddr'), 'click', function () {
       copyWithFallback(currentUrl(), '链接已复制');

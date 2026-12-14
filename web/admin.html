@@ -57,9 +57,35 @@ h2 { margin: 0 0 12px 0; font-size: 16px; }
 .btn.green:hover { background: #e1f3d8; }
 .btn.ghost { border-color: #dcdfe6; background: #fff; color: #606266; }
 .btn.ghost:hover { background: #f5f7fa; }
+/* 浅橘：诊断/排查类入口，和蓝色主操作、绿色选择、白色次要按钮区分开 */
+.btn.orange { border-color: #f3c795; background: #fef3e7; color: #b3711d; }
+.btn.orange:hover { background: #fce7d3; }
 .btn.danger { border-color: #fbc4c4; background: #fef0f0; color: #c45656; }
 .btn.danger:hover { background: #fde2e2; }
 .btn.small { padding: 5px 10px; font-size: 13px; }
+/* 刷新按钮的加载指示，与前台同一套写法：老 WebKit 走 -webkit-animation，
+   不支持动画时退化为一个静止的缺口圆环，仍能看出「正在刷新」。 */
+.spin {
+  display: none;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  vertical-align: middle;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  -webkit-animation: ad-spin 0.7s linear infinite;
+  animation: ad-spin 0.7s linear infinite;
+}
+.spin.on { display: inline-block; }
+@-webkit-keyframes ad-spin {
+  from { -webkit-transform: rotate(0deg); }
+  to { -webkit-transform: rotate(360deg); }
+}
+@keyframes ad-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
 .btn[disabled] { opacity: 0.5; cursor: not-allowed; }
 
 .row { margin-bottom: 10px; }
@@ -181,7 +207,7 @@ textarea {
     <div class="row">
       <button type="button" class="btn green" id="btnPick">选择文件…</button>
       <button type="button" class="btn ghost" id="btnOpenUploadDir">打开上传保存目录</button>
-      <button type="button" class="btn ghost" id="btnOpenProbe">打开兼容性探测页</button>
+      <button type="button" class="btn orange" id="btnOpenProbe">打开兼容性探测页</button>
     </div>
     <div class="row last">
       <div class="sub" style="margin-bottom:6px">也可以直接粘贴本机文件完整路径，一行一个：</div>
@@ -203,7 +229,7 @@ textarea {
   <div class="card">
     <h2>共享列表 <span class="sub" id="countLine"></span></h2>
     <div style="margin-bottom:10px">
-      <button type="button" class="btn ghost" id="btnReload">刷新列表</button>
+      <button type="button" class="btn ghost" id="btnReload"><span class="spin" id="spinReload"></span><span id="labelReload">刷新列表</span></button>
     </div>
     <div id="listBox"></div>
   </div>
@@ -222,6 +248,7 @@ textarea {
   var TOKEN = '__FS_TOKEN__';
   var state = { urls: [], items: [] };
   var toastTimer = null;
+  var reloadTimer = null;
 
   function $(id) { return document.getElementById(id); }
 
@@ -420,7 +447,28 @@ textarea {
 
   // ------------------------------------------------------------ 行为
 
-  function reload() {
+  function reload(manual) {
+    var btn = $('btnReload');
+    if (manual) {
+      if (btn.disabled) { return; }
+      btn.disabled = true;
+      $('spinReload').className = 'spin on';
+      $('labelReload').innerHTML = '刷新中…';
+    }
+
+    function finish(ok) {
+      if (!manual) { return; }
+      btn.disabled = false;
+      $('spinReload').className = 'spin';
+      $('labelReload').innerHTML = ok ? '已刷新' : '刷新失败';
+      if (reloadTimer) { clearTimeout(reloadTimer); }
+      reloadTimer = setTimeout(function () { $('labelReload').innerHTML = '刷新列表'; }, 2000);
+      if (ok) {
+        var d = new Date();
+        toast('列表已刷新 ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()));
+      }
+    }
+
     var xhr = new XMLHttpRequest();
     xhr.open('GET', '/api/admin/info?_=' + new Date().getTime(), true);
     xhr.setRequestHeader('X-FS-Token', TOKEN);
@@ -428,13 +476,15 @@ textarea {
       if (xhr.readyState !== 4) { return; }
       if (xhr.status < 200 || xhr.status >= 300) {
         toast(xhr.responseText || ('读取服务信息失败 ' + xhr.status), true);
+        finish(false);
         return;
       }
       var info = null;
       try { info = JSON.parse(xhr.responseText); } catch (e) { info = null; }
-      if (!info) { return; }
+      if (!info) { finish(false); return; }
       renderMeta(info);
       renderItems(info.items);
+      finish(true);
     };
     xhr.send(null);
   }
@@ -538,7 +588,7 @@ textarea {
     $('btnPick').onclick = pickFiles;
     $('btnAddPaths').onclick = addPaths;
     $('btnPublishText').onclick = publishText;
-    $('btnReload').onclick = reload;
+    $('btnReload').onclick = function () { reload(true); };
     $('btnOpenUploadDir').onclick = openUploadDir;
     $('btnOpenProbe').onclick = function () {
       window.open('/probe.html', '_blank');
